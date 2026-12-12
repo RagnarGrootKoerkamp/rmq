@@ -1,0 +1,4 @@
+- Combined data structure (bit-trick, multilevel, affix, valuesparse)
+- Bit trick on larger blocks (128, 256)
+- Compare bit-tricks against pixie
+- path DFS benchmark
