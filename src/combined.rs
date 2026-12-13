@@ -142,11 +142,14 @@ impl<'a, T: RMQValue, const B1: usize, const B2: usize> Combined<'a, T, B1, B2> 
         let rblock = r / SB;
         if lblock == rblock || (l + SB / 2) / SB == (r + SB / 2) / SB {
             self.small_block_rmq(lblock, rblock, l, r)
-        } else if r / SB2 - l / SB2 <= 1 {
-            self.super_block_rmq(lblock, rblock, l, r)
-        } else {
-            // l and r are in different B1 blocks (debug_assert in new), so no scan
+        } else if l / B1 != r / B1 {
+            // l and r are in different B1 blocks, so lower_st answers without scanning
             self.lower_st.rmq(l, r)
+        } else {
+            // Same B1 block, so r - l + 1 <= B1 <= SB2 + 1 (debug_assert in new): within
+            // super_block_rmq's reach
+            debug_assert!(r / SB2 - l / SB2 <= 1);
+            self.super_block_rmq(lblock, rblock, l, r)
         }
     }
 
