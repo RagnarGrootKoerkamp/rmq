@@ -96,6 +96,7 @@ enum VisitKey {
     Compact,
     Fast,
     External,
+    Experiment
 }
 
 fn visit_by_key<T: RMQValue>(v: &mut impl RMQVisitor<T>, key: VisitKey) -> io::Result<()> {
@@ -147,6 +148,9 @@ fn visit_by_key<T: RMQValue>(v: &mut impl RMQVisitor<T>, key: VisitKey) -> io::R
 
             for_each!(L in [248, 252, 496] { v.visit::<HybridBTreeFamily<L>>()?; });
 
+            v.visit::<CombinedFamily<512, 4096>>()?;
+        }
+        VisitKey::Experiment => {
             v.visit::<CombinedFamily<512, 4096>>()?;
         }
     }

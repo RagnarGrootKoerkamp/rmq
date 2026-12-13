@@ -11,8 +11,6 @@ use crate::{
 
 const SB: usize = 32;
 const SB2: usize = SB*SB;
-// Queries longer than this try upper_st first, falling back to lower_st
-const UPPER_THRESHOLD: usize = 1 << 16;
 
 #[derive(MemSize, MemDbg)]
 pub struct Combined<'a, T, const B1: usize, const B2: usize> {
@@ -97,20 +95,19 @@ impl<'a, T: RMQValue, const B1: usize, const B2: usize> RMQ<'a, T> for Combined<
 
     // Queries [l, r]
     fn rmq(&self, l: usize, r: usize) -> usize {
-        if r - l + 1 <= UPPER_THRESHOLD {
+        let (lb, rb) = (l / B2, r / B2);
+        if lb == rb {
             return self.lower_rmq(l, r);
         }
 
         // Overquery: include the partial edge blocks. If their minimum lies in [l, r]
         // it is the answer, as the covered range contains [l, r]
-        let over = self.upper_st.rmq(l / B2, r / B2);
+        let over = self.upper_st.rmq(lb, rb);
         if l <= over && over <= r {
             return over;
         }
 
-        // The query spans more than two super blocks, so lower_rmq would pick lower_st;
-        // l and r are in different B1 blocks (debug_assert in new), so no scan
-        self.lower_st.rmq(l, r)
+        self.lower_rmq(l, r)
     }
 }
 
@@ -206,17 +203,17 @@ mod tests {
     type C = CombinedFamily<512, 4096>;
     crate::rmq_conformance!(conformance, C);
 
-    // Long enough for queries above UPPER_THRESHOLD, with and without ties
+    // Queries spanning several B2 blocks, with and without ties
     #[test]
-    fn above_threshold() {
+    fn multi_upper_block() {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(7);
-        let n = 3 * UPPER_THRESHOLD + 123;
+        let n = 48 * 4096 + 123;
         for distinct in [3, u32::MAX] {
             let data: Vec<u32> = (0..n).map(|_| rng.random_range(0..distinct)).collect();
             let naive = NaiveRMQ::new(&data);
             let rmq = Combined::<u32, 512, 4096>::new(&data);
             for _ in 0..200 {
-                let len = rng.random_range(UPPER_THRESHOLD - 2..n);
+                let len = rng.random_range(1..n);
                 let l = rng.random_range(0..n - len + 1);
                 let r = l + len - 1;
                 assert_eq!(rmq.rmq(l, r), naive.rmq(l, r), "rmq({l}, {r})");
