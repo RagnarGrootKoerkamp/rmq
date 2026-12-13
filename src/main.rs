@@ -151,7 +151,12 @@ fn visit_by_key<T: RMQValue>(v: &mut impl RMQVisitor<T>, key: VisitKey) -> io::R
             v.visit::<CombinedFamily<512, 4096>>()?;
         }
         VisitKey::Experiment => {
+            v.visit::<BbSTFamily<6>>()?;
+            v.visit::<BbSTFamily<9>>()?;
+            v.visit::<BbST2Family<9, 6>>()?;
+            v.visit::<BbST2Family<12, 8>>()?;
             v.visit::<CombinedFamily<512, 4096>>()?;
+            for_each!(L in [248, 252, 496] { v.visit::<HybridBTreeFamily<L>>()?; });
         }
     }
 
