@@ -7,10 +7,11 @@
 # The run is named <date>_<time>_<label>_<host>, e.g. 2026-10-31_142501_sweep_bench1, so
 # `main` writes <run>_small/_random/_loguniform.jsonl and `ranges` writes <run>_ranges.jsonl.
 # Runs go to $BENCH_RUNS if set, otherwise to the data repo checked out at runs/.
+# The tests run first and a failure aborts the run; set BENCH_SKIP_TESTS=1 to skip them.
 set -euo pipefail
 
 if [[ $# -lt 2 ]]; then
-    sed -n '2,9s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,10s/^# \{0,1\}//p' "$0" >&2
     exit 2
 fi
 label=$1
@@ -26,6 +27,15 @@ RUNS="${BENCH_RUNS:-$CODE/runs}"
 id="$(date +%F_%H%M%S)_${label}_$(hostname -s)"
 
 cd "$CODE"
+# Benchmark only code that passes the tests. Debug build, so debug_asserts are on; it still uses
+# target-cpu=native, so the cfg-gated SIMD paths this machine will benchmark are the ones tested.
+if [[ -z ${BENCH_SKIP_TESTS:-} ]]; then
+    echo "running tests before benchmarking"
+    if ! cargo test --quiet; then
+        echo "tests failed; not benchmarking (set BENCH_SKIP_TESTS=1 to override)" >&2
+        exit 1
+    fi
+fi
 BENCH_RUNS="$RUNS" cargo run --release -- "$command" "$id" "$@"
 
 cd "$RUNS"

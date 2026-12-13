@@ -24,22 +24,50 @@ pub fn convert_to_minheap<T: Ord>(block: &[T], width: usize) -> u64 {
 
 /// Given an identifier from `convert_to_minheap`, return the index of the
 /// (leftmost) minimum in `block[l..=r]`.
+///
+/// Uses the SIMD/BMI2 variant when the target supports SSE4.1 and BMI2
+/// (chosen at compile time), and a portable bit-by-bit scan otherwise.
+#[inline]
 pub fn rmq_on_minheap(id: u64, width: usize, l: usize, r: usize) -> usize {
-    debug_assert!(l <= r && r < width && width <= 32);
-    // Bit j of `stack` is set iff index j is on the stack
-    let mut stack = 0u64;
-    let mut bit = 2 * width as u32;
-    let mut i = 0;
-    while i <= r {
-        bit -= 1;
-        if (id >> bit) & 1 == 1 {
-            stack |= 1 << i;
-            i += 1;
-        } else {
-            stack &= !(1 << (63 - stack.leading_zeros()));
-        }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "sse4.1",
+        target_feature = "bmi2"
+    ))]
+    {
+        fast::rmq_on_minheap(id, width, l, r)
     }
-    (stack & (!0u64 << l)).trailing_zeros() as usize
+    #[cfg(not(all(
+        target_arch = "x86_64",
+        target_feature = "sse4.1",
+        target_feature = "bmi2"
+    )))]
+    {
+        portable::rmq_on_minheap(id, width, l, r)
+    }
+}
+
+#[allow(dead_code)] // unused when the fast variant is selected
+mod portable {
+    /// Portable variant: replays the stack operations up to push(r).
+    #[inline]
+    pub fn rmq_on_minheap(id: u64, width: usize, l: usize, r: usize) -> usize {
+        debug_assert!(l <= r && r < width && width <= 32);
+        // Bit j of `stack` is set iff index j is on the stack
+        let mut stack = 0u64;
+        let mut bit = 2 * width as u32;
+        let mut i = 0;
+        while i <= r {
+            bit -= 1;
+            if (id >> bit) & 1 == 1 {
+                stack |= 1 << i;
+                i += 1;
+            } else {
+                stack &= !(1 << (63 - stack.leading_zeros()));
+            }
+        }
+        (stack & (!0u64 << l)).trailing_zeros() as usize
+    }
 }
 
 // region: rmq_on_minheap using nibble groups (Fable)
@@ -49,7 +77,7 @@ pub fn rmq_on_minheap(id: u64, width: usize, l: usize, r: usize) -> usize {
     target_feature = "sse4.1",
     target_feature = "bmi2"
 ))]
-pub mod fast {
+mod fast {
     use core::arch::x86_64::*;
 
     /// Returns q-1, where q in 1..=64 is the smallest prefix length maximising
@@ -88,8 +116,9 @@ pub mod fast {
         }
     }
 
-    /// Given an identifier from `convert_to_minheap`, return the index of the
-    /// (leftmost) minimum in `block[l..=r]`.
+    /// SSE4.1 + BMI2 variant: select push(l)/push(r) with PDEP, then find
+    /// the excess minimum between them with nibble lookup tables.
+    #[inline]
     pub fn rmq_on_minheap(id: u64, width: usize, l: usize, r: usize) -> usize {
         debug_assert!(l <= r && r < width && width <= 32);
         let id = id & (!0u64 >> (64 - 2 * width as u32));
@@ -114,3 +143,43 @@ pub mod fast {
 }
 
 // endregion
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks every query on random blocks (full and partial, with many ties)
+    /// against a linear scan for the leftmost minimum. Covers the portable
+    /// variant and the dispatched one, which is the fast variant on x86 with
+    /// SSE4.1 + BMI2.
+    #[test]
+    fn rmq_on_minheap_matches_brute_force() {
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for width in [1usize, 2, 3, 7, 8, 16, 31, 32] {
+            for _ in 0..300 {
+                let len = 1 + next() as usize % width;
+                let range = [2, 4, 1000][next() as usize % 3];
+                let block: Vec<u64> = (0..len).map(|_| next() % range).collect();
+                let id = convert_to_minheap(&block, width);
+                for l in 0..len {
+                    for r in l..len {
+                        let want = (l..=r).min_by_key(|&i| block[i]).unwrap();
+                        let ctx = format!("block={block:?} width={width} l={l} r={r}");
+                        assert_eq!(rmq_on_minheap(id, width, l, r), want, "{ctx}");
+                        assert_eq!(
+                            portable::rmq_on_minheap(id, width, l, r),
+                            want,
+                            "portable {ctx}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
