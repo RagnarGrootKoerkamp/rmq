@@ -11,8 +11,8 @@ use crate::{
 
 const SB: usize = 32;
 const SB2: usize = SB*SB;
-// Queries longer than this use upper_st for their full B2 blocks
-const UPPER_THRESHOLD: usize = 1 << 20;
+// Queries longer than this try upper_st first, falling back to lower_st
+const UPPER_THRESHOLD: usize = 1 << 16;
 
 #[derive(MemSize, MemDbg)]
 pub struct Combined<'a, T, const B1: usize, const B2: usize> {
@@ -42,13 +42,6 @@ impl<'a, T: RMQValue, const B1: usize, const B2: usize> RMQ<'a, T> for Combined<
             "B1 = {B1} lets a query beyond super_block_rmq's reach fall in one lower_st block (needs B1 <= {})",
             SB2 + 1
         );
-        // A query longer than UPPER_THRESHOLD spans at least one full B2 block
-        debug_assert!(
-            2 * B2 <= UPPER_THRESHOLD,
-            "B2 = {B2} lets a query above the threshold have no full B2 block (needs B2 <= {})",
-            UPPER_THRESHOLD / 2
-        );
-
         let n = data.len();
         let leftmost_min = |range: std::ops::Range<usize>| {
             let mut idx = range.start;
@@ -115,14 +108,9 @@ impl<'a, T: RMQValue, const B1: usize, const B2: usize> RMQ<'a, T> for Combined<
             return over;
         }
 
-        // Full B2 blocks lb..=rb from upper_st, the partial edges from the lower levels
-        let lb = l / B2 + 1;
-        let rb = r / B2 - 1;
-        debug_assert!(lb <= rb);
-        let left = self.lower_rmq(l, lb * B2 - 1);
-        let middle = self.upper_st.rmq(lb, rb);
-        let right = self.lower_rmq((rb + 1) * B2, r);
-        self.data.argmin(left, self.data.argmin(middle, right))
+        // The query spans more than two super blocks, so lower_rmq would pick lower_st;
+        // l and r are in different B1 blocks (debug_assert in new), so no scan
+        self.lower_st.rmq(l, r)
     }
 }
 
