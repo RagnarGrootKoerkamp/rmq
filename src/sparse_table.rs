@@ -365,7 +365,8 @@ impl<'a, T: RMQValue> ValueSparseTable<'a, T> {
         };
 
         for i in 0..n {
-            table.entries[i] = (data[indices[i]].into_u32() as u64) << 32 | (i as u64);
+            // Pack the position in data, so rmq returns positions (ties stay leftmost since indices increase)
+            table.entries[i] = (data[indices[i]].into_u32() as u64) << 32 | (indices[i] as u64);
         }
         for k in 1..=table.k_max {
             for i in 0..table.n + 1 - (1 << k) {

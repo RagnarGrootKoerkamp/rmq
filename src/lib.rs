@@ -14,6 +14,7 @@ pub mod sparse_table2;
 pub mod sparse_table_blocks;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod combined;
 
 pub use bbst::{BbST2Family, BbSTFamily};
 pub use flrmq::FLRMQFamily;
@@ -31,3 +32,4 @@ pub use sparse_table_blocks::{
     StridedIndexMinHeapSparseTableFamily, StridedIndexSparseTableFamily,
 };
 pub use sparse_table2::{SparseTable3Family, SparseTableCartesianBlocksFamily};
+pub use combined::CombinedFamily;
