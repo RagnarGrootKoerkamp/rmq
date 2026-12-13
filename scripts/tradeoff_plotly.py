@@ -135,7 +135,7 @@ for (name, path), configs in sorted(series.items()):
         if r is None:
             continue  # configuration wasn't run at this n
         for key, _ in panels:
-            if key in r:
+            if r.get(key) is not None and r[key][args.stat] is not None:
                 points[key].append(
                     (r["memory_bytes"] * 8 / r["n"], r[key][args.stat] * 1e9, name, path, params, r["n"])
                 )

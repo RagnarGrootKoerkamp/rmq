@@ -7,7 +7,9 @@ use std::{env, io};
 use clap::{Parser, Subcommand};
 use mem_dbg::{MemSize, SizeFlags};
 use rmq::base::{RMQ, RMQFamily};
-use rmq::benchmarking::{DistStatistics, run_benchmarks, run_dfs_benchmark, time_queries};
+use rmq::benchmarking::{
+    DistStatistics, run_benchmarks, run_dfs_benchmark, run_random_path_benchmark, time_queries,
+};
 use rmq::data::{Input, RMQValue, RangeDistribution, get_random_permutation, get_rng};
 use rmq::*;
 
@@ -93,7 +95,7 @@ enum VisitKey {
     All,
     Compact,
     Fast,
-    External
+    External,
 }
 
 fn visit_by_key<T: RMQValue>(v: &mut impl RMQVisitor<T>, key: VisitKey) -> io::Result<()> {
@@ -220,7 +222,30 @@ impl<W: Write, T: RMQValue> RMQVisitor<T> for DFSRun<'_, W, T> {
             std::any::type_name::<F>(),
             self.data.len()
         );
-        let res = run_dfs_benchmark::<T, F>(self.data.len(), false, self.data, false).unwrap();
+        let res = run_dfs_benchmark::<T, F>(self.data.len(), false, self.data).unwrap();
+
+        serde_json::to_writer(&mut *self.out, &res)?;
+        self.out.write_all(b"\n")?;
+        self.out.flush()?; // keep finished results if a later run crashes
+
+        Ok(())
+    }
+}
+
+struct RandomPathRun<'a, W, T> {
+    out: &'a mut W,
+    data: &'a [T],
+}
+
+impl<W: Write, T: RMQValue> RMQVisitor<T> for RandomPathRun<'_, W, T> {
+    fn visit<F: RMQFamily<T>>(&mut self) -> std::io::Result<()> {
+        eprintln!(
+            "RandomPathRun::<{}, {}>(n={})",
+            std::any::type_name::<T>(),
+            std::any::type_name::<F>(),
+            self.data.len()
+        );
+        let res = run_random_path_benchmark::<T, F>(self.data.len(), false, self.data).unwrap();
 
         serde_json::to_writer(&mut *self.out, &res)?;
         self.out.write_all(b"\n")?;
@@ -320,6 +345,18 @@ enum Command {
         #[arg(long)]
         visit: VisitKey,
     },
+    /// Walk root-to-leaf paths towards uniformly random leaves of the LCP tree
+    RandomPath {
+        run: String,
+        /// Size of the random permutation; ignored when an input file is given
+        #[arg(long, default_value = "1e7", value_parser = parse_size)]
+        n: usize,
+        /// Input instead of a random permutation: a .u32 array, or a FASTA file (.fa, .fna, ...,
+        /// optionally .gz) whose LCP array is used and cached as a .u32 file next to it
+        input_file: Option<String>,
+        #[arg(long)]
+        visit: VisitKey,
+    },
 }
 
 fn main() -> std::io::Result<()> {
@@ -364,6 +401,16 @@ fn main() -> std::io::Result<()> {
             &Input::from_args(input_file.as_deref(), n)?.load()?,
             visit,
         ),
+        Command::RandomPath {
+            run,
+            n,
+            input_file,
+            visit,
+        } => run_random_path(
+            &run,
+            &Input::from_args(input_file.as_deref(), n)?.load()?,
+            visit,
+        ),
     }
 }
 
@@ -372,6 +419,20 @@ fn run_dfs(run: &str, data: &[u32], visit: VisitKey) -> io::Result<()> {
 
     visit_by_key(
         &mut DFSRun {
+            out: &mut out,
+            data,
+        },
+        visit,
+    )?;
+
+    Ok(())
+}
+
+fn run_random_path(run: &str, data: &[u32], visit: VisitKey) -> io::Result<()> {
+    let mut out = create_run_file(&format!("{}_random_path", run))?;
+
+    visit_by_key(
+        &mut RandomPathRun {
             out: &mut out,
             data,
         },

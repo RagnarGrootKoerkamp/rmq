@@ -67,9 +67,10 @@ for col, target in enumerate(args.ns):
         points = []
         for name in names:
             r = nearest(by_name[name], target)
-            if r is None or key not in r:
-                continue  # structure wasn't run at this n
-            points.append((r["memory_bytes"] * 8 / r["n"], r[key][args.stat] * 1e9, r[key]["std_dev"] * 1e9, name))
+            if r is None or r.get(key) is None or r[key][args.stat] is None:
+                continue  # structure wasn't run at this n, or the stat isn't recorded
+            sd = r[key]["std_dev"]
+            points.append((r["memory_bytes"] * 8 / r["n"], r[key][args.stat] * 1e9, None if sd is None else sd * 1e9, name))
         fronts[ax] = pareto(points)
         for x, y, sd, name in points:
             # Dominated structures are drawn hollow.

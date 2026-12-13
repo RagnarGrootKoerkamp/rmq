@@ -31,23 +31,25 @@ parser.add_argument("-o", "--output", default="results.png")
 args = parser.parse_args()
 args.files = [existing_run(f) for f in args.files]
 
+
+
+def stat(r, key):
+    """(value, std_dev) of r[key]; either is None when not recorded (null, or key missing)."""
+    d = r.get(key)
+    return (None, None) if d is None else (d[args.stat], d["std_dev"])
+
+
 # (structure, file) -> [(n, build, build_std, query, query_std, memory, latency, latency_std)]
-# latency is None for results written before query_latency existed.
+# Any value or std may be None: latency is missing in results from before query_latency
+# existed, build_time is null for dfs/random_path runs, and a stat is null when undefined.
 series = defaultdict(list)
 for path in args.files:
     with open(path) as f:
         for line in f:
             r = json.loads(line)
-            lat = r.get("query_latency")
             name = r["name"].rsplit("::", 1)[-1].removesuffix("Family")
             series[(name, path)].append(
-                (
-                    r["n"],
-                    r["build_time"][args.stat], r["build_time"]["std_dev"],
-                    r["query_time"][args.stat], r["query_time"]["std_dev"],
-                    r["memory_bytes"],
-                    lat and lat[args.stat], lat and lat["std_dev"],
-                )
+                (r["n"], *stat(r, "build_time"), *stat(r, "query_time"), r["memory_bytes"], *stat(r, "query_latency"))
             )
 
 names = sorted({name for name, _ in series})
@@ -63,16 +65,17 @@ for (name, path), rows in sorted(series.items()):
     ns = [r[0] for r in rows]
     label = f"{name} ({Path(path).stem})" if multi_file else name
     style = dict(color=color_of[name], ls=style_of[path], lw=2, marker="o", ms=3, label=label)
-    for ax, col, scale in [(ax_build, 1, 1e3), (ax_query, 3, 1e9)]:
-        ys = [r[col] * scale for r in rows]
-        ax.plot(ns, ys, **style)
-        bands[ax].append((ns, ys, [r[col + 1] * scale for r in rows], color_of[name]))
-    lat_rows = [r for r in rows if r[6] is not None]
-    if lat_rows:
-        lat_ns = [r[0] for r in lat_rows]
-        ys = [r[6] * 1e9 for r in lat_rows]
-        ax_lat.plot(lat_ns, ys, **style)
-        bands[ax_lat].append((lat_ns, ys, [r[7] * 1e9 for r in lat_rows], color_of[name]))
+    for ax, col, scale in [(ax_build, 1, 1e3), (ax_query, 3, 1e9), (ax_lat, 6, 1e9)]:
+        present = [r for r in rows if r[col] is not None]
+        if not present:
+            continue
+        xs = [r[0] for r in present]
+        ys = [r[col] * scale for r in present]
+        ax.plot(xs, ys, **style)
+        # Band only where the std dev is defined
+        banded = [(x, y, r[col + 1] * scale) for x, y, r in zip(xs, ys, present) if r[col + 1] is not None]
+        if banded:
+            bands[ax].append((*map(list, zip(*banded)), color_of[name]))
     ax_mem.plot(ns, [r[5] * 8 / r[0] for r in rows], **style)
 
 for ax, title, ylabel in [
@@ -102,7 +105,8 @@ for ax, title, ylabel in [
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
 if len(series) > 1:
-    ax_build.legend(frameon=False)
+    # Build time is absent from dfs/random_path runs; then put the legend on memory, which is always drawn.
+    (ax_build if ax_build.lines else ax_mem).legend(frameon=False)
 
 fig.tight_layout()
 fig.savefig(args.output, dpi=150)

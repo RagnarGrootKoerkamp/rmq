@@ -83,7 +83,10 @@ for path in args.files:
             b = int(r["distribution"].removeprefix("2^"))
             weight = band_weight(b, r["n"]) if args.weigh else 1
             structure[label] = name
-            series[label][b] = (r[key][args.stat] * 1e9 * weight, r[key]["std_dev"] * 1e9 * weight)
+            value, sd = r[key][args.stat], r[key]["std_dev"]
+            if value is None:
+                continue  # stat not recorded
+            series[label][b] = (value * 1e9 * weight, None if sd is None else sd * 1e9 * weight)
             ns.add(r["n"])
             if "memory_bytes" in r:
                 bits_per_elem[label] = r["memory_bytes"] * 8 / r["n"]

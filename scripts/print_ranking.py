@@ -43,12 +43,18 @@ elif len(ns) > 1:
     sys.exit(f"run contains several n ({ns}); pick one with --n")
 n = records[0]["n"]
 
-missing = [r for r in records if r.get(args.metric) is None]
-if missing:
-    print(f"warning: {len(missing)} record(s) have no {args.metric}; skipping them", file=sys.stderr)
-    records = [r for r in records if r.get(args.metric) is not None]
-    if not records:
-        sys.exit(f"no records with {args.metric}")
+def value(r):
+    """r[metric][stat], or None if the metric or stat is not recorded (null or missing)."""
+    d = r.get(args.metric)
+    return None if d is None else d.get(args.stat)
+
+
+# (record, value) for records that have the stat; pairing them keeps the value typed as not None
+valued = [(r, v) for r in records if (v := value(r)) is not None]
+if len(valued) < len(records):
+    print(f"warning: {len(records) - len(valued)} record(s) have no {args.stat} {args.metric}; skipping them", file=sys.stderr)
+    if not valued:
+        sys.exit(f"no records with {args.stat} {args.metric}")
 
 
 def label(r):
@@ -57,7 +63,7 @@ def label(r):
         name += "<" + ", ".join(f"{k}={v}" for k, v in r["params"].items()) + ">"
     return name
 
-rows = [(label(r), r[args.metric][args.stat] * 1e9, r["memory_bytes"] * 8 / n) for r in records]
+rows = [(label(r), v * 1e9, r["memory_bytes"] * 8 / n) for r, v in valued]
 ranked = sorted((row for row in rows if row[2] <= args.threshold), key=lambda row: row[1])
 excluded = sorted((row for row in rows if row[2] > args.threshold), key=lambda row: row[2])
 
