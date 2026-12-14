@@ -23,7 +23,6 @@ more than one value.
 """
 
 import argparse
-import json
 import math
 from collections import defaultdict
 from pathlib import Path
@@ -31,7 +30,7 @@ from pathlib import Path
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from bench_runs import existing_run
+from bench_runs import existing_run, load_results
 
 # Same palette and name order as plot.py, so a structure has the same color in both.
 COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300"]
@@ -66,21 +65,19 @@ args.files = [existing_run(f) for f in args.files]
 # (structure, file) -> {params: {n: record}}, params as a sorted tuple of (name, value)
 series = defaultdict(lambda: defaultdict(dict))
 for path in args.files:
-    with open(path) as f:
-        for line in f:
-            r = json.loads(line)
-            dist = r.get("distribution")
-            if args.band is not None and dist != f"2^{args.band}":
-                continue
-            params = tuple(sorted(r.get("params", {}).items()))
-            name = r["name"].rsplit("::", 1)[-1].removesuffix("Family")
-            prev = series[name, path][params].get(r["n"])
-            if prev is not None and prev.get("distribution") != dist:
-                raise SystemExit(
-                    f"{Path(path).name}: {name}{params} has several distributions at n = {r['n']} "
-                    f"({prev.get('distribution')}, {dist}, ...); pick one with --band B"
-                )
-            series[name, path][params][r["n"]] = r
+    for r in load_results(path):  # seeds combined
+        dist = r.get("distribution")
+        if args.band is not None and dist != f"2^{args.band}":
+            continue
+        params = tuple(sorted(r.get("params", {}).items()))
+        name = r["name"].rsplit("::", 1)[-1].removesuffix("Family")
+        prev = series[name, path][params].get(r["n"])
+        if prev is not None and prev.get("distribution") != dist:
+            raise SystemExit(
+                f"{Path(path).name}: {name}{params} has several distributions at n = {r['n']} "
+                f"({prev.get('distribution')}, {dist}, ...); pick one with --band B"
+            )
+        series[name, path][params][r["n"]] = r
 if args.band is not None and not series:
     raise SystemExit(f"no records with distribution 2^{args.band}")
 

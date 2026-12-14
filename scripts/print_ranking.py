@@ -12,10 +12,9 @@ Structures using more than --threshold bits per element are listed separately as
 """
 
 import argparse
-import json
 import sys
 
-from bench_runs import existing_run
+from bench_runs import existing_run, load_results
 
 METRICS = ["query_batch_time", "query_time", "query_latency", "build_time"]
 
@@ -28,8 +27,7 @@ parser.add_argument("--dist", default="fully_random", help="range distribution t
 parser.add_argument("--n", type=float, help="n to use if the run contains several")
 args = parser.parse_args()
 
-with open(existing_run(args.file)) as f:
-    records = [json.loads(line) for line in f if line.strip()]
+records = load_results(existing_run(args.file))  # seeds combined
 records = [r for r in records if r["distribution"] == args.dist]
 if not records:
     sys.exit(f"no records with distribution {args.dist!r}")

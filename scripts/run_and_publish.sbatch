@@ -6,6 +6,9 @@
 #     sbatch scripts/run_and_publish.sbatch <label> ranges
 #     sbatch scripts/run_and_publish.sbatch <label> genome
 #
+# Several data seeds run one after another in the same job, each over all families, e.g.
+# `... <label> ranges --seeds 0..5`. They go into one run file, a `seed` field per line.
+#
 # Override any #SBATCH line on the command line, e.g. `sbatch -p bench -t 2-00:00:00 ...`.
 # Fetch dependencies on the login node first (scripts/fetch_deps.sh && cargo fetch, plus
 # scripts/fetch_genome.sh for genome): the job runs cargo offline, since compute nodes often have

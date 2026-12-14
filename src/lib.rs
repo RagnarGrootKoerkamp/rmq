@@ -4,6 +4,7 @@ pub mod base;
 pub mod bbst;
 pub mod benchmarking;
 pub mod cartesian_tree;
+pub mod combined;
 pub mod data;
 pub mod flrmq;
 pub mod naive;
@@ -14,9 +15,9 @@ pub mod sparse_table2;
 pub mod sparse_table_blocks;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
-pub mod combined;
 
 pub use bbst::{BbST2Family, BbSTFamily};
+pub use combined::CombinedFamily;
 pub use flrmq::FLRMQFamily;
 pub use naive::NaiveRMQFamily;
 pub use pixie::HybridBTreeFamily;
@@ -32,4 +33,3 @@ pub use sparse_table_blocks::{
     StridedIndexMinHeapSparseTableFamily, StridedIndexSparseTableFamily,
 };
 pub use sparse_table2::{SparseTable3Family, SparseTableCartesianBlocksFamily};
-pub use combined::CombinedFamily;

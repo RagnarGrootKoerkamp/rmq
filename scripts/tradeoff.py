@@ -12,13 +12,12 @@ against query time (top row) and query latency (bottom row), one column per n.
 """
 
 import argparse
-import json
 from collections import defaultdict
 
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 
-from bench_runs import existing_run
+from bench_runs import existing_run, load_results, std_dev_label
 
 # Same palette and name order as plot.py, so a structure has the same color in both.
 COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300"]
@@ -33,10 +32,11 @@ args.file = existing_run(args.file)
 
 # structure -> {n: record}
 by_name = defaultdict(dict)
-with open(args.file) as f:
-    for line in f:
-        r = json.loads(line)
-        by_name[r["name"].rsplit("::", 1)[-1].removesuffix("Family")][r["n"]] = r
+# Seeds are combined; see load_results
+results = load_results(args.file)
+sd_label = std_dev_label(results)
+for r in results:
+    by_name[r["name"].rsplit("::", 1)[-1].removesuffix("Family")][r["n"]] = r
 
 names = sorted(by_name)
 color_of = {name: COLORS[i % len(COLORS)] for i, name in enumerate(names)}
@@ -91,7 +91,7 @@ for col, target in enumerate(args.ns):
         if row == 1:
             ax.set_xlabel("memory (bits / element)")
         if col == 0:
-            ax.set_ylabel(f"{args.stat} ± std dev (ns / query)")
+            ax.set_ylabel(f"{args.stat} ± {sd_label} (ns / query)")
 
 # Pareto staircase: the best time reachable within a given memory budget, so it runs flat
 # from the last frontier point to the right edge.

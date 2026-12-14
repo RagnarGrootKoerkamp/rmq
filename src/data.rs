@@ -96,9 +96,15 @@ impl Input {
         }
     }
 
-    pub fn load(&self) -> io::Result<Vec<u32>> {
+    /// Whether the data depends on the data seed; file inputs don't.
+    pub fn is_random(&self) -> bool {
+        matches!(self, Self::Random(_))
+    }
+
+    /// `seed` is the data seed (see [`get_rng`]); file inputs ignore it.
+    pub fn load(&self, seed: u64) -> io::Result<Vec<u32>> {
         match self {
-            Self::Random(n) => Ok(get_random_permutation(&mut get_rng(), *n)),
+            Self::Random(n) => Ok(get_random_permutation(&mut get_rng(seed), *n)),
             Self::Array(path) => read_u32_array(path),
             Self::Fasta(path) => {
                 let cache = fasta_cache_path(path);
@@ -173,8 +179,19 @@ pub fn write_u32_array(path: &Path, data: &[u32]) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-pub fn get_rng() -> Xoshiro256PlusPlus {
-    Xoshiro256PlusPlus::seed_from_u64(42)
+/// Rng for building input data from data seed `seed`; seed 0 gives the data of runs from before
+/// seeds existed. Queries must use [`get_query_rng`] instead: sharing a stream with the data
+/// correlates queries with it (e.g. random-path targets with the positions the permutation
+/// shuffle swapped).
+pub fn get_rng(seed: u64) -> Xoshiro256PlusPlus {
+    Xoshiro256PlusPlus::seed_from_u64(42 ^ seed)
+}
+
+/// Rng for sampling queries, seeded independently of [`get_rng`]. It does not depend on the
+/// data seed, so every seed is queried at the same positions and results across seeds differ
+/// only in the data.
+pub fn get_query_rng() -> Xoshiro256PlusPlus {
+    Xoshiro256PlusPlus::seed_from_u64(0x9E37_79B9_7F4A_7C15)
 }
 
 /// Values wrap around if `n` exceeds `T`'s range, so the result may contain duplicates.

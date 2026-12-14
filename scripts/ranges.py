@@ -20,13 +20,12 @@ with r - l in band B, so the points of a structure sum to its expected fully ran
 
 import argparse
 import colorsys
-import json
 from collections import defaultdict
 from pathlib import Path
 
 import plotly.graph_objects as go
 
-from bench_runs import existing_run
+from bench_runs import existing_run, load_results, std_dev_label
 
 # Same palette as plot.py
 COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300"]
@@ -70,29 +69,30 @@ bits_per_elem = {}
 structure = {}
 ns = set()
 multi_file = len(args.files) > 1
+results = []  # every plotted result, for the std dev label
 for path in args.files:
-    with open(path) as f:
-        for line in f:
-            r = json.loads(line)
-            name = r["name"].rsplit("::", 1)[-1].removesuffix("Family")
-            label = name + params_label(r.get("params", {}))
-            if args.names and not any(s in label for s in args.names):
-                continue
-            if multi_file:
-                label += f" ({Path(path).stem})"
-            b = int(r["distribution"].removeprefix("2^"))
-            weight = band_weight(b, r["n"]) if args.weigh else 1
-            structure[label] = name
-            value, sd = r[key][args.stat], r[key]["std_dev"]
-            if value is None:
-                continue  # stat not recorded
-            series[label][b] = (value * 1e9 * weight, None if sd is None else sd * 1e9 * weight)
-            ns.add(r["n"])
-            if "memory_bytes" in r:
-                bits_per_elem[label] = r["memory_bytes"] * 8 / r["n"]
+    for r in load_results(path):  # seeds combined
+        name = r["name"].rsplit("::", 1)[-1].removesuffix("Family")
+        label = name + params_label(r.get("params", {}))
+        if args.names and not any(s in label for s in args.names):
+            continue
+        if multi_file:
+            label += f" ({Path(path).stem})"
+        b = int(r["distribution"].removeprefix("2^"))
+        weight = band_weight(b, r["n"]) if args.weigh else 1
+        structure[label] = name
+        value, sd = r[key][args.stat], r[key]["std_dev"]
+        if value is None:
+            continue  # stat not recorded
+        results.append(r)
+        series[label][b] = (value * 1e9 * weight, None if sd is None else sd * 1e9 * weight)
+        ns.add(r["n"])
+        if "memory_bytes" in r:
+            bits_per_elem[label] = r["memory_bytes"] * 8 / r["n"]
 
 if not series:
     parser.error("no results match")
+sd_label = std_dev_label(results)
 
 
 def color(i):
@@ -149,7 +149,7 @@ for label in labels:
                 f"size: {size}<br>"
                 "r - l ∈ [2<sup>%{customdata[0]}</sup>, 2<sup>%{x}</sup>)<br>"
                 f"{args.stat}: %{{y:.3g}} ns<br>"
-                "std dev: %{customdata[1]:.3g} ns<extra></extra>"
+                f"{sd_label}: %{{customdata[1]:.3g}} ns<extra></extra>"
             ),
         )
     )
@@ -161,7 +161,7 @@ fig.update_xaxes(
     showline=True, linecolor="#444",
 )
 fig.update_yaxes(
-    title_text=f"{'weighted ' if args.weigh else ''}{args.stat} ± std dev (ns / query)", rangemode="tozero",
+    title_text=f"{'weighted ' if args.weigh else ''}{args.stat} ± {sd_label} (ns / query)", rangemode="tozero",
     gridcolor="#e0e0e0", showline=True, linecolor="#444",
 )
 fig.update_layout(

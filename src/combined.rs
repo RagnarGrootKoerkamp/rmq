@@ -5,12 +5,15 @@ use sux::{
 };
 
 use crate::{
-    base::{RMQ, TwoArgMin}, cartesian_tree::convert_to_minheap, data::RMQValue, sparse_table::{IndexST, OwningOffsetSparseTable, ValueSparseTable}, sparse_table_blocks::StridedIndexAffixMasksSparseTable,
+    base::{RMQ, TwoArgMin},
+    cartesian_tree::convert_to_minheap,
+    data::RMQValue,
+    sparse_table::{IndexST, OwningOffsetSparseTable, ValueSparseTable},
+    sparse_table_blocks::StridedIndexAffixMasksSparseTable,
 };
 
-
 const SB: usize = 32;
-const SB2: usize = SB*SB;
+const SB2: usize = SB * SB;
 
 #[derive(MemSize, MemDbg)]
 pub struct Combined<'a, T, const B1: usize, const B2: usize> {
@@ -30,7 +33,12 @@ impl<'a, T: RMQValue, const B1: usize, const B2: usize> RMQ<'a, T> for Combined<
     where
         Self: Sized,
     {
-        const { assert!(SB <= 32, "identifiers are u64 (2*SB bits), so SB must be <= 32") };
+        const {
+            assert!(
+                SB <= 32,
+                "identifiers are u64 (2*SB bits), so SB must be <= 32"
+            )
+        };
         // super_block_rmq covers queries within two adjacent super blocks. The shortest
         // query it cannot answer, from the last element of super block s to the first of
         // s + 2, has length SB2 + 2. lower_st answers without scanning only when l and r

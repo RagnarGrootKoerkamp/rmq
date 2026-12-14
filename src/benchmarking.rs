@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use crate::base::{RMQ, RMQFamily};
-use crate::data::{RMQValue, RangeDistribution, get_rng};
+use crate::data::{RMQValue, RangeDistribution, get_query_rng};
 use crate::sparse_table::OffsetSparseTable;
 use mem_dbg::{MemSize, SizeFlags};
 use rand::RngExt;
@@ -29,6 +29,11 @@ pub struct BenchmarkResult {
     query_latency: DistStatistics,
     memory_bytes: usize,
     query_batch_time: Option<DistStatistics>,
+    /// Number of queries per length bucket, keyed by `b` where bucket `b` holds
+    /// lengths in (2^(b-1), 2^b] (same buckets as `RangeDistribution::PowerOfTwo(b)`;
+    /// bucket 0 is length 1). Only set for workloads that don't sample from a distribution.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    query_length_buckets: Option<BTreeMap<u32, usize>>,
 }
 
 fn verify_function<T: Copy, R, F, G, V>(
@@ -93,7 +98,16 @@ where
         outputs.clear();
     }
 
-    // Total time over total repetitions, so a partial last batch does not bias the mean.
+    batch_statistics(durations, total_time, repetitions)
+}
+
+/// Statistics over per-call batch durations. The mean is total time over total repetitions,
+/// so a partial last batch does not bias it.
+fn batch_statistics(
+    mut durations: Vec<f64>,
+    total_time: f64,
+    repetitions: usize,
+) -> DistStatistics {
     let mean = total_time / repetitions as f64;
     let std_dev = if durations.len() > 1 {
         (durations.iter().map(|x| (x - mean).powi(2)).sum::<f64>()
@@ -109,6 +123,66 @@ where
         std_dev,
         median,
     }
+}
+
+/// Like [`time_function`], but times `f` over several input generators at once, returning one
+/// result per generator (in the same order). Batches are run round-robin: one batch from
+/// generator 0, one from generator 1, ..., then the next batch from generator 0, so slow drift
+/// (frequency scaling, other load) affects all generators alike. Each batch is timed on its own
+/// and contains inputs from a single generator. Warmup is interleaved per call.
+///
+/// To pass generators of different closure types, box them: `Vec<Box<dyn FnMut() -> T>>`.
+fn time_function_interleaved<T: Copy, R, F, G>(
+    mut f: F,
+    warmup_repetitions: usize,
+    repetitions: usize,
+    batch_size: usize,
+    mut input_generators: Vec<G>,
+) -> Vec<DistStatistics>
+where
+    F: FnMut(T) -> R,
+    G: FnMut() -> T,
+{
+    let k = input_generators.len();
+
+    for _ in 0..warmup_repetitions {
+        for g in input_generators.iter_mut() {
+            black_box(f(g()));
+        }
+    }
+
+    let mut remaining = repetitions;
+    let num_batches = repetitions.div_ceil(batch_size);
+
+    let mut durations: Vec<Vec<f64>> = (0..k).map(|_| Vec::with_capacity(num_batches)).collect();
+    let mut total_times = vec![0f64; k];
+    let mut outputs: Vec<R> = Vec::with_capacity(batch_size);
+    let mut inputs: Vec<T> = Vec::with_capacity(batch_size);
+    while remaining > 0 {
+        let cbatch = batch_size.min(remaining);
+        remaining -= cbatch;
+
+        for (gi, g) in input_generators.iter_mut().enumerate() {
+            inputs.clear();
+            inputs.extend((0..cbatch).map(|_| g()));
+
+            let t = Instant::now();
+            for i in &inputs {
+                outputs.push(f(*i));
+            }
+            let elapsed = t.elapsed().as_secs_f64();
+            total_times[gi] += elapsed;
+            durations[gi].push(elapsed / cbatch as f64);
+            black_box(&outputs);
+            outputs.clear();
+        }
+    }
+
+    durations
+        .into_iter()
+        .zip(total_times)
+        .map(|(d, total)| batch_statistics(d, total, repetitions))
+        .collect()
 }
 
 fn time_function_batches<T: Copy, F, G>(
@@ -163,7 +237,7 @@ pub fn time_queries<'a, T: 'a, R: RMQ<'a, T>>(
     n: usize,
 ) -> (DistStatistics, DistStatistics, Option<DistStatistics>) {
     // Independent queries: the CPU overlaps their cache misses, so this measures throughput.
-    let mut query_rng = get_rng();
+    let mut query_rng = get_query_rng();
     let query_time = time_function(
         |(l, r)| {
             black_box(rmq.rmq(black_box(l), black_box(r)));
@@ -178,7 +252,7 @@ pub fn time_queries<'a, T: 'a, R: RMQ<'a, T>>(
     // the compiler nor the CPU knows that), so queries run one at a time: this measures latency.
     let zero = black_box(0usize);
     let mut prev = 0usize;
-    let mut query_rng = get_rng();
+    let mut query_rng = get_query_rng();
     let query_latency = time_function(
         |(l, r)| {
             let d = prev & zero;
@@ -197,7 +271,7 @@ pub fn time_queries<'a, T: 'a, R: RMQ<'a, T>>(
         || dist.sample_range(&mut query_rng, n),
     );
 
-    let mut batch_rng = get_rng();
+    let mut batch_rng = get_query_rng();
     let batch_time = Some(time_function_batches(
         |queries, output| {
             rmq.rmq_batch(black_box(queries), black_box(output));
@@ -209,6 +283,58 @@ pub fn time_queries<'a, T: 'a, R: RMQ<'a, T>>(
     ));
 
     (query_time, query_latency, batch_time)
+}
+
+/// Like [`time_queries`] without the batch timing, but over several distributions at once:
+/// batches of the distributions are interleaved (see [`time_function_interleaved`]).
+/// Returns (query time, query latency) per distribution, in the order of `dists`.
+pub fn time_queries_interleaved<'a, T: 'a, R: RMQ<'a, T>>(
+    rmq: &R,
+    dists: &[RangeDistribution],
+    n: usize,
+) -> Vec<(DistStatistics, DistStatistics)> {
+    // One generator per distribution, each with its own freshly seeded rng as in `time_queries`.
+    // All come from the same closure expression, so they share a type and need no boxing.
+    let generators = || -> Vec<_> {
+        dists
+            .iter()
+            .map(|&dist| {
+                let mut rng = get_query_rng();
+                move || dist.sample_range(&mut rng, n)
+            })
+            .collect()
+    };
+
+    let query_times = time_function_interleaved(
+        |(l, r)| {
+            black_box(rmq.rmq(black_box(l), black_box(r)));
+        },
+        QUERY_WARMUP_REPETITIONS,
+        QUERY_REPETITIONS,
+        1000,
+        generators(),
+    );
+
+    // See `time_queries` for why this measures latency.
+    let zero = black_box(0usize);
+    let mut prev = 0usize;
+    let query_latencies = time_function_interleaved(
+        |(l, r)| {
+            let d = prev & zero;
+            prev = rmq.rmq(l + d, r + d);
+            #[cfg(target_arch = "x86_64")]
+            unsafe {
+                core::arch::x86_64::_mm_lfence()
+            };
+            prev
+        },
+        QUERY_WARMUP_REPETITIONS,
+        QUERY_REPETITIONS,
+        1000,
+        generators(),
+    );
+
+    query_times.into_iter().zip(query_latencies).collect()
 }
 
 /// Each family is benchmarked until its structure would exceed this many bytes.
@@ -254,7 +380,7 @@ pub fn run_benchmarks<T: RMQValue, F: RMQFamily<T>>(
     if verify {
         // Verify the benchmark outputs by rerunning them and comparing against OffsetSparsetable
         let offset_table = OffsetSparseTable::new(data);
-        let mut query_rng = get_rng();
+        let mut query_rng = get_query_rng();
         if !verify_function(
             |(l, r)| rmq.rmq(l, r),
             |(l, r)| offset_table.rmq(l, r),
@@ -280,6 +406,7 @@ pub fn run_benchmarks<T: RMQValue, F: RMQFamily<T>>(
         query_latency,
         memory_bytes,
         query_batch_time: batch_time,
+        query_length_buckets: None,
     })
 }
 
@@ -317,6 +444,7 @@ pub fn run_dfs_benchmark<T: RMQValue, F: RMQFamily<T>>(
         query_latency: query_time,
         memory_bytes,
         query_batch_time: None,
+        query_length_buckets: None,
     })
 }
 
@@ -335,21 +463,24 @@ pub fn run_random_path_benchmark<T: RMQValue, F: RMQFamily<T>>(
     let (rmq, memory_bytes) = build_within_memory_threshold::<T, F>(data)?;
 
     // Untimed pass so number of queries rougly matched QUERY_REPETITIONS
-    // Targets are not stored; the timed pass replays them from a fresh `get_rng()`,
+    // Targets are not stored; the timed pass replays them from a fresh `get_query_rng()`,
     // which is deterministically seeded, so it draws the same sequence.
-    let mut rng = get_rng();
+    let mut rng = get_query_rng();
     let mut path_count = 0usize;
     let mut total_queries = 0usize;
+    let mut length_buckets: BTreeMap<u32, usize> = BTreeMap::new();
     while total_queries < QUERY_REPETITIONS {
         let target = rng.random_range(0..n);
-        let (q, _) = suffix_tree_random_path(&rmq, 0, n - 1, target);
+        let (q, _) = suffix_tree_random_path(&rmq, 0, n - 1, target, |len| {
+            *length_buckets.entry(length_bucket(len)).or_default() += 1;
+        });
         path_count += 1;
         total_queries += q;
     }
 
-    let mut replay_rng = get_rng();
+    let mut replay_rng = get_query_rng();
     let mut query_time = time_function(
-        |target| suffix_tree_random_path(&rmq, 0, n - 1, target).1,
+        |target| suffix_tree_random_path(&rmq, 0, n - 1, target, |_| {}).1,
         0,
         path_count,
         RANDOM_PATH_BATCH_SIZE,
@@ -373,6 +504,7 @@ pub fn run_random_path_benchmark<T: RMQValue, F: RMQFamily<T>>(
         query_latency: query_time,
         memory_bytes,
         query_batch_time: None,
+        query_length_buckets: Some(length_buckets),
     })
 }
 
@@ -396,11 +528,19 @@ fn suffix_tree_dfs<'a, T>(lcp: &impl RMQ<'a, T>, l: usize, r: usize) -> (usize, 
     (queries, checksum)
 }
 
+/// Bucket `b` such that `len` lies in (2^(b-1), 2^b]; matches `RangeDistribution::PowerOfTwo(b)`.
+fn length_bucket(len: usize) -> u32 {
+    debug_assert!(len >= 1);
+    if len == 1 { 0 } else { (len - 1).ilog2() + 1 }
+}
+
+/// `on_query` is called with the length of every issued query range.
 fn suffix_tree_random_path<'a, T>(
     lcp: &impl RMQ<'a, T>,
     mut l: usize,
     mut r: usize,
     target: usize,
+    mut on_query: impl FnMut(usize),
 ) -> (usize, usize) {
     debug_assert!(l <= target && target <= r);
     let mut queries = 0usize;
@@ -408,6 +548,7 @@ fn suffix_tree_random_path<'a, T>(
 
     while l < r {
         let m = lcp.rmq(l + 1, r);
+        on_query(r - l);
         queries += 1;
         checksum = checksum.wrapping_add(m);
 

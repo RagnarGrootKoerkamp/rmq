@@ -12,11 +12,10 @@ in one or more JSONL files.
 """
 
 import argparse
-import json
 from collections import defaultdict
 from pathlib import Path
 
-from bench_runs import existing_run
+from bench_runs import existing_run, load_results, std_dev_label
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 
@@ -43,14 +42,14 @@ def stat(r, key):
 # Any value or std may be None: latency is missing in results from before query_latency
 # existed, build_time is null for dfs/random_path runs, and a stat is null when undefined.
 series = defaultdict(list)
+results = []  # every result, for the std dev label
 for path in args.files:
-    with open(path) as f:
-        for line in f:
-            r = json.loads(line)
-            name = r["name"].rsplit("::", 1)[-1].removesuffix("Family")
-            series[(name, path)].append(
-                (r["n"], *stat(r, "build_time"), *stat(r, "query_time"), r["memory_bytes"], *stat(r, "query_latency"))
-            )
+    for r in load_results(path):  # seeds combined
+        results.append(r)
+        name = r["name"].rsplit("::", 1)[-1].removesuffix("Family")
+        series[(name, path)].append(
+            (r["n"], *stat(r, "build_time"), *stat(r, "query_time"), r["memory_bytes"], *stat(r, "query_latency"))
+        )
 
 names = sorted({name for name, _ in series})
 color_of = {name: COLORS[i % len(COLORS)] for i, name in enumerate(names)}
@@ -78,11 +77,12 @@ for (name, path), rows in sorted(series.items()):
             bands[ax].append((*map(list, zip(*banded)), color_of[name]))
     ax_mem.plot(ns, [r[5] * 8 / r[0] for r in rows], **style)
 
+sd_label = std_dev_label(results)
 for ax, title, ylabel in [
-    (ax_build, "Build time", f"{args.stat} ± std dev (ms)"),
+    (ax_build, "Build time", f"{args.stat} ± {sd_label} (ms)"),
     (ax_mem, "Memory", "bits / element"),
-    (ax_query, "Query time (independent queries)", f"{args.stat} ± std dev (ns / query)"),
-    (ax_lat, "Query latency (dependent chain)", f"{args.stat} ± std dev (ns / query)"),
+    (ax_query, "Query time (independent queries)", f"{args.stat} ± {sd_label} (ns / query)"),
+    (ax_lat, "Query latency (dependent chain)", f"{args.stat} ± {sd_label} (ns / query)"),
 ]:
     ax.set_xscale("log")
     ax.set_yscale("log")
