@@ -4,7 +4,7 @@
 # ///
 # AI Generated
 """Interactive (plotly) version of tradeoff.py for a single n: memory (bits / element) against
-query time (left) and query latency (right). Hover a point for its exact numbers; click a
+query time, and with --latency also query latency (right). Hover a point for its exact numbers; click a
 legend entry to hide a structure in both panels.
 
     uv run scripts/tradeoff_plotly.py full_random                        # n = 1e7
@@ -15,6 +15,7 @@ legend entry to hide a structure in both panels.
     uv run scripts/tradeoff_plotly.py full_random --vary S,B             # per structure, vary the first of these it has
     uv run scripts/tradeoff_plotly.py abc_ranges --n 1e9 --band 12       # one range band of a ranges run
     uv run scripts/tradeoff_plotly.py full_random --flip                 # time on x, memory on y
+    uv run scripts/tradeoff_plotly.py full_random --latency              # add a query latency panel
 
 All points of a structure are joined by one line, from the smallest to the largest value of the
 varied param. Without --vary, a structure is connected only if exactly one of its params takes
@@ -51,6 +52,7 @@ parser.add_argument(
     help="for ranges runs: only use range band 2^B (r - l in [2^(B-1), 2^B))",
 )
 parser.add_argument("--flip", action="store_true", help="time on the x axis, memory on the y axis")
+parser.add_argument("--latency", action="store_true", help="add a query latency panel")
 args = parser.parse_args()
 # Plotly axis letters for memory and time
 MEM, TIME = ("y", "x") if args.flip else ("x", "y")
@@ -115,7 +117,7 @@ def vary_param(configs):
     return varying[0] if len(varying) == 1 else None
 
 
-panels = [("query_time", "Query time"), ("query_latency", "Query latency")]
+panels = [("query_time", "Query time")] + ([("query_latency", "Query latency")] if args.latency else [])
 fig = make_subplots(
     rows=1, cols=len(panels), shared_yaxes=True, horizontal_spacing=0.04,
     subplot_titles=[
@@ -145,6 +147,39 @@ xs_all = [p[0] for ps in points.values() for p in ps]
 if not xs_all:
     raise SystemExit(f"no structure has results near n = {args.n:.0e}")
 lo, hi = math.log10(min(xs_all)) - 0.1, math.log10(max(xs_all)) + 0.1
+ys_all = [p[1] for ps in points.values() for p in ps]
+tlo, thi = math.log10(min(ys_all)) - 0.05, math.log10(max(ys_all)) + 0.05
+
+
+MANTISSA_SETS = [[1], [1, 2, 5], list(range(1, 10))] + [
+    [1 + i * d for i in range(round(9 / d))] for d in (0.5, 0.2, 0.1, 0.05, 0.02, 0.01)
+]
+
+
+def ticks_of(lo, hi, mantissas):
+    """The values m * 10^e within [10^lo, 10^hi], formatted."""
+    return [
+        f"{m * 10**e:.6g}" for e in range(math.floor(lo), math.ceil(hi) + 1) for m in mantissas
+        if lo <= math.log10(m * 10**e) <= hi
+    ]
+
+
+def tick_style(lo, hi, max_labels=None, target=8):
+    """Gridlines from the coarsest 'nice' set with at least `target` values in range. With
+    max_labels, a coarser subset is labelled when there are more gridlines than that."""
+    for ms in MANTISSA_SETS:
+        grid = ticks_of(lo, hi, ms)
+        if len(grid) >= target:
+            break
+    labels = set(grid)
+    # Too many to label: label the largest 'nice' subset of the grid with at most max_labels values.
+    if max_labels and len(grid) > max_labels:
+        subsets = [t for ms in MANTISSA_SETS if (t := set(ticks_of(lo, hi, ms))) <= labels]
+        labels = max((t for t in subsets if len(t) <= max_labels), key=len, default=labels)
+    return dict(
+        range=[lo, hi], tickvals=[float(t) for t in grid],
+        ticktext=[t if t in labels else "" for t in grid],
+    )
 
 shown = set()  # series already in the legend
 for col, (key, _) in enumerate(panels, start=1):
@@ -193,16 +228,19 @@ for col, (key, _) in enumerate(panels, start=1):
         )
         shown.add(label)
 
-axis_style = dict(type="log", gridcolor="#e0e0e0", dtick="D2", showline=True, linecolor="#444")
+axis_style = dict(type="log", gridcolor="#e0e0e0", showline=True, linecolor="#444")
 fig.update_xaxes(**axis_style)
 fig.update_yaxes(**axis_style)
 mem_title, time_title = "memory (bits / element)", f"{args.stat} (ns / query)"
 # The y axis is shared, so it is titled only on the first panel; every x axis gets its title.
 fig.update_xaxes(title_text=time_title if args.flip else mem_title)
 fig.update_yaxes(title_text=mem_title if args.flip else time_title, row=1, col=1)
-(fig.update_yaxes if args.flip else fig.update_xaxes)(range=[lo, hi])
+# With two panels side by side the horizontal axes are narrow, so label fewer of their gridlines.
+narrow = 9 if len(panels) > 1 else None
+(fig.update_yaxes if args.flip else fig.update_xaxes)(**tick_style(lo, hi, None if args.flip else narrow))
+(fig.update_xaxes if args.flip else fig.update_yaxes)(**tick_style(tlo, thi, narrow if args.flip else None))
 fig.update_layout(
-    template="plotly_white", width=1200, height=600,
+    template="plotly_white", width=1200 if len(panels) > 1 else 800, height=600,
     legend=dict(orientation="h", yanchor="bottom", y=1.08, xanchor="center", x=0.5),
     margin=dict(t=110),
 )
