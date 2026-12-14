@@ -4,7 +4,8 @@
 # ///
 """Bar plot of the query-length distribution (`query_length_buckets`) of a run, e.g. random_path.
 
-Bucket B holds queries with r - l in [2^(B-1), 2^B), the same bands as ranges.py.
+Bucket B >= 1 holds queries with r - l in [2^(B-1), 2^B), the same bands as ranges.py;
+bucket 0 holds the single-element queries (r - l = 0) a path issues at nodes with two leaves.
 Paths are seeded identically for every structure, so one series is drawn per run and n.
 
     uv run scripts/print_lengths.py 2026-12-14_003547_path_1_floyd_random_path
@@ -34,6 +35,11 @@ if not series:
     parser.error("no records with query_length_buckets")
 
 bs = list(range(min(min(c) for c in series.values()), max(max(c) for c in series.values()) + 1))
+
+
+def band(b):
+    return "r - l = 0" if b == 0 else f"r - l ∈ [2<sup>{b - 1}</sup>, 2<sup>{b}</sup>)"
+
 fig = go.Figure()
 for (run, n), counts in series.items():
     total = sum(counts.values())
@@ -41,17 +47,14 @@ for (run, n), counts in series.items():
     fig.add_trace(
         go.Bar(
             x=bs, y=ys, name=f"{run}, n = {n:,}" if len(series) > 1 else f"n = {n:,}",
-            customdata=[(b - 1, b, counts.get(b, 0), 100 * counts.get(b, 0) / total) for b in bs],
-            hovertemplate=(
-                "r - l ∈ [2<sup>%{customdata[0]}</sup>, 2<sup>%{customdata[1]}</sup>)<br>"
-                "%{customdata[2]:,} queries (%{customdata[3]:.2f}%)<extra></extra>"
-            ),
+            customdata=[(band(b), counts.get(b, 0), 100 * counts.get(b, 0) / total) for b in bs],
+            hovertemplate="%{customdata[0]}<br>%{customdata[1]:,} queries (%{customdata[2]:.2f}%)<extra></extra>",
         )
     )
 
 fig.update_xaxes(
-    title_text="range size r - l ∈ [2<sup>B-1</sup>, 2<sup>B</sup>)",
-    tickvals=bs, ticktext=[f"2<sup>{b}</sup>" for b in bs], showline=True, linecolor="#444",
+    title_text="range size r - l ∈ [2<sup>B-1</sup>, 2<sup>B</sup>) (bar 0: r - l = 0)",
+    tickvals=bs, ticktext=["0" if b == 0 else f"2<sup>{b}</sup>" for b in bs], showline=True, linecolor="#444",
 )
 fig.update_yaxes(
     title_text="queries" if args.count else "share of queries (%)",

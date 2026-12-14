@@ -30,8 +30,8 @@ pub struct BenchmarkResult {
     memory_bytes: usize,
     query_batch_time: Option<DistStatistics>,
     /// Number of queries per length bucket, keyed by `b` where bucket `b` holds
-    /// lengths in (2^(b-1), 2^b] (same buckets as `RangeDistribution::PowerOfTwo(b)`;
-    /// bucket 0 is length 1). Only set for workloads that don't sample from a distribution.
+    /// lengths in (2^(b-1), 2^b], i.e. r - l in [2^(b-1), 2^b) (same buckets as
+    /// `RangeDistribution::PowerOfTwo(b)`). Only set for workloads that don't sample from a distribution.
     #[serde(skip_serializing_if = "Option::is_none")]
     query_length_buckets: Option<BTreeMap<u32, usize>>,
 }
@@ -429,7 +429,8 @@ pub fn run_dfs_benchmark<T: RMQValue, F: RMQFamily<T>>(
         1,
         || (),
     );
-    assert_eq!(query_count, n - 1);
+    // One query per internal node, minus the nodes with two leaf children (skipped).
+    assert!(query_count < n.max(1));
     query_time.mean /= query_count as f64;
     query_time.median = f64::NAN;
     query_time.std_dev = f64::NAN;
@@ -465,6 +466,8 @@ pub fn run_random_path_benchmark<T: RMQValue, F: RMQFamily<T>>(
     // Untimed pass so number of queries rougly matched QUERY_REPETITIONS
     // Targets are not stored; the timed pass replays them from a fresh `get_query_rng()`,
     // which is deterministically seeded, so it draws the same sequence.
+    // Every path from a root with more than two leaves issues at least one query.
+    assert!(n > 2, "random_path needs n > 2, got n={n}");
     let mut rng = get_query_rng();
     let mut path_count = 0usize;
     let mut total_queries = 0usize;
@@ -508,14 +511,16 @@ pub fn run_random_path_benchmark<T: RMQValue, F: RMQFamily<T>>(
     })
 }
 
+/// Visits every internal node of the LCP interval tree, one query per node. A node [l, l + 1]
+/// is skipped: its only split candidate is r, so both children are leaves without a query.
 fn suffix_tree_dfs<'a, T>(lcp: &impl RMQ<'a, T>, l: usize, r: usize) -> (usize, usize) {
     let mut stack: Vec<(usize, usize)> = vec![(l, r)];
     let mut queries = 0usize;
     let mut checksum = 0usize;
 
     while let Some((l, r)) = stack.pop() {
-        if l >= r {
-            continue; // Leaf
+        if r <= l + 1 {
+            continue; // Leaf, or a node with two leaf children
         }
         let m = lcp.rmq(l + 1, r);
         queries += 1;
@@ -528,13 +533,15 @@ fn suffix_tree_dfs<'a, T>(lcp: &impl RMQ<'a, T>, l: usize, r: usize) -> (usize, 
     (queries, checksum)
 }
 
-/// Bucket `b` such that `len` lies in (2^(b-1), 2^b]; matches `RangeDistribution::PowerOfTwo(b)`.
+/// Bucket `b` such that `len` lies in (2^(b-1), 2^b], i.e. the query's r - l lies in
+/// [2^(b-1), 2^b); matches `RangeDistribution::PowerOfTwo(b)`.
 fn length_bucket(len: usize) -> u32 {
-    debug_assert!(len >= 1);
-    if len == 1 { 0 } else { (len - 1).ilog2() + 1 }
+    debug_assert!(len >= 2, "single-element queries are skipped");
+    (len - 1).ilog2() + 1
 }
 
-/// `on_query` is called with the length of every issued query range.
+/// `on_query` is called with the length (element count) of every issued query range.
+/// A node [l, l + 1] issues no query: its split is r, so the walk steps straight to the leaf.
 fn suffix_tree_random_path<'a, T>(
     lcp: &impl RMQ<'a, T>,
     mut l: usize,
@@ -546,7 +553,7 @@ fn suffix_tree_random_path<'a, T>(
     let mut queries = 0usize;
     let mut checksum = 0usize;
 
-    while l < r {
+    while l + 1 < r {
         let m = lcp.rmq(l + 1, r);
         on_query(r - l);
         queries += 1;
